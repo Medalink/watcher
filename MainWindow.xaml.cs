@@ -368,18 +368,19 @@ public partial class MainWindow : Window
         return new { path, chars = report.Length, copied };
     }
 
-    private async Task RunAsync(ContainerRequest request)
+    /// <summary>Sends the request to wslc and records the outcome; true when wslc succeeded.</summary>
+    private async Task<bool> RunAsync(ContainerRequest request)
     {
         if (_sessionPaused)
         {
             Send(new { type = "error", title = "Monitoring paused", message = "Resume monitoring in Manage → Runtime before sending lifecycle actions." });
-            return;
+            return false;
         }
         var (name, op) = (request.Name, request.Op);
         if (string.IsNullOrWhiteSpace(name) || name.StartsWith('-') || name.Any(char.IsControl))
         {
             Send(new { type = "error", title = "Invalid container", message = "Select a valid container name." });
-            return;
+            return false;
         }
         var args = ControlCommands.Lifecycle(name, op);
         Send(new { type = "busy", name, busy = true });
@@ -393,13 +394,15 @@ public partial class MainWindow : Window
             result = (command.Code, command.Combined);
         }
         catch (Exception e) when (e is not OperationCanceledException) { result = (-1, e.Message); }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException) { return false; }
         finally { _lifecycle.Remove(actionId); Send(new { type = "busy", name, busy = false }); }
         Persist(() => [_store.Record(_activity.Action(Now(), request, result.Code == 0, result.Output, watch.ElapsedMilliseconds))]);
         if (result.Code != 0)
         {
             Send(new { type = "error", title = $"wslc {op} failed", message = result.Output.Trim() });
         }
+
+        return result.Code == 0;
     }
 
     // Hand the mouse press to Windows as if it landed on the frame, so drag, snap and resize stay native.

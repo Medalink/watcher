@@ -13,6 +13,7 @@ public partial class MainWindow
 {
     private Preferences _preferences = Preferences.Startup;
     private readonly LimitEnforcer _limits = new();
+    private readonly SemaphoreSlim _orphanGate = new(1, 1);
     private readonly Dictionary<string, CancellationTokenSource> _operations = [];
     private readonly Dictionary<string, (string Operation, JsonElement Parameters)> _actionRequests = [];
     private readonly Dictionary<Guid, ContainerRequest> _lifecycle = [];
@@ -187,7 +188,61 @@ public partial class MainWindow
         foreach (var breach in breaches.Where(b => b.Operation.Length > 0))
         {
             if (_lifecycle.Values.Any(action => action.Name == breach.Info.Name)) continue;
-            _ = RunAsync(new ContainerRequest(breach.Info.Name, breach.Operation, Removal.Limit));
+            var request = new ContainerRequest(breach.Info.Name, breach.Operation, Removal.Limit);
+            _ = breach.IsOrphan && breach.Operation == "remove" ? RemoveOrphanAsync(request) : RunAsync(request);
+        }
+    }
+
+    /// <summary>
+    /// Removes an orphan, then the named volumes only it used. Orphans go one at a time so the last container of a
+    /// deleted project finds its siblings already gone and takes the shared volumes with it.
+    /// </summary>
+    private async Task RemoveOrphanAsync(ContainerRequest request)
+    {
+        try { await _orphanGate.WaitAsync(_closing.Token); }
+        catch (OperationCanceledException) { return; }
+        try
+        {
+            var current = _latest?.Containers.FirstOrDefault(c => c.Info.Name == request.Name)?.Info;
+            if (current is not { Orphan: true } || current.Path is not { } folder || !Monitor.Deleted(folder)) return;
+            var title = current.Title;
+            IReadOnlyList<string> mounted = [];
+            try { mounted = await OrphanVolumes.MountedByAsync(Wslc.Client, request.Name, _closing.Token); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Persist(() => [_store.Record(OrphanVolumes.Kept(Now(), request.Name, title, [], $"its volumes could not be read: {e.Message}"))]);
+            }
+            if (!await RunAsync(request) || mounted.Count == 0) return;
+            await RemoveUnusedVolumesAsync(request.Name, title, mounted);
+        }
+        catch (OperationCanceledException) { }
+        finally { _orphanGate.Release(); }
+    }
+
+    private async Task RemoveUnusedVolumesAsync(string container, string title, IReadOnlyList<string> mounted)
+    {
+        IReadOnlyList<string> unused = [];
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                unused = await OrphanVolumes.UnusedAsync(Wslc.Client, mounted, _closing.Token);
+                break;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                if (attempt < 3) continue;
+                Persist(() => [_store.Record(OrphanVolumes.Kept(Now(), container, title, mounted, $"other containers could not be checked: {e.Message}"))]);
+                return;
+            }
+        }
+        foreach (var volume in unused)
+        {
+            var watch = Stopwatch.StartNew();
+            CommandResult result;
+            try { result = await Wslc.Client.RunAsync(["volume", "remove", volume], _closing.Token); }
+            catch (Exception e) when (e is not OperationCanceledException) { result = new CommandResult(-1, "", e.Message); }
+            Persist(() => [_store.Record(OrphanVolumes.Removed(Now(), container, title, volume, result.Code == 0, result.Combined, watch.ElapsedMilliseconds))]);
         }
     }
 

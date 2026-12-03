@@ -72,19 +72,24 @@ public sealed partial class Monitor(Settings settings)
         return new Snapshot(at, _tracked.Values.Select(t => t.View).OrderBy(v => v.Info.Title, StringComparer.OrdinalIgnoreCase).ToList());
     }
 
-    /// <summary>A missing folder whose parent still exists was deleted on purpose, so its container is orphaned.</summary>
+    /// <summary>
+    /// A container's folder is its path label, else the host folder of its first directory bind mount. The container
+    /// is orphaned only when every one of those folders was deleted on purpose (see <see cref="Deleted"/>).
+    /// </summary>
     public static ContainerInfo Describe(string name, JsonElement row, Settings settings)
     {
         var labels = row.Text("Labels");
         string? First(IEnumerable<string> keys) => keys.Select(key => Wslc.Label(labels, key)).FirstOrDefault(value => value is not null);
-        var path = First(settings.PathLabels);
+        var labelled = First(settings.PathLabels);
+        IReadOnlyList<string> folders = labelled is not null ? [labelled] : Wslc.BindFolders(labels);
+        var path = folders.FirstOrDefault();
         var folder = path?.TrimEnd('/', '\\');
         var exists = path is not null && Directory.Exists(path);
-        var orphan = folder is not null && Path.IsPathFullyQualified(folder) && !exists && Directory.Exists(Path.GetDirectoryName(folder));
+        var orphan = folders.Count > 0 && folders.All(Deleted);
 
         return new ContainerInfo(
             Name: name,
-            Title: Path.GetFileName(folder) is { Length: > 0 } leaf ? leaf : name,
+            Title: labelled is not null && Path.GetFileName(folder) is { Length: > 0 } leaf ? leaf : name,
             Path: path,
             Group: First(settings.GroupLabels),
             Branch: exists ? Wslc.Branch(path!) : null,
@@ -94,6 +99,33 @@ public sealed partial class Monitor(Settings settings)
             Port: HostAddress().Replace(PortTarget().Replace(row.Text("Ports"), ""), ""),
             Uptime: row.Text("Status").Replace("Up ", "").Replace("About an ", "1 ").Replace("About a ", "1 ").Replace("Less than a second", "just now"),
             Created: Wslc.Created(row.Text("CreatedAt")));
+    }
+
+    /// <summary>
+    /// True only when Windows says the folder is not there and its nearest present ancestor is an ordinary folder below
+    /// a drive root. A folder Watcher cannot read is present; an unmounted drive, or a link or junction whose target
+    /// is gone, has no ordinary ancestor, so nothing under it is ever judged deleted.
+    /// </summary>
+    public static bool Deleted(string path)
+    {
+        var folder = path.TrimEnd('/', '\\');
+        if (!Path.IsPathFullyQualified(folder) || Attributes(folder) is not null) return false;
+        for (var parent = Path.GetDirectoryName(folder); parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            if (Attributes(parent) is not { } found) continue;
+
+            return !found.HasFlag(FileAttributes.ReparsePoint) && Path.GetDirectoryName(parent) is not null;
+        }
+
+        return false;
+    }
+
+    /// <summary>The entry's attributes, null only when Windows reports it missing; any other failure reads as present.</summary>
+    private static FileAttributes? Attributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return FileAttributes.Directory; }
     }
 
     /// <summary>wslc reports CPU per core (400 % is four cores); Watcher keeps cores busy and divides at display time.</summary>

@@ -59,7 +59,7 @@ activityLink ? activityLink.after(link) : document.querySelector('.sd-rail-list'
 const section = el('section', { class: 'page mg-page', dataset: { page: 'resources' }, hidden: true },
     el('div', { class: 'heading' }, el('div', {},
         el('h1', { class: 'sd-title' }, 'Resources'),
-        el('p', { class: 'sd-subtle' }, 'Limits Watcher enforces on every container. Over a limit, Watcher logs it, stops the container or removes it.'))));
+        el('p', { class: 'sd-subtle' }, 'Limits Watcher enforces on every container. Over a limit, or once its project folder is deleted, Watcher logs it, stops the container or removes it.'))));
 const holder = el('div', { class: 'mg-panel' }, el('p', { class: 'mg-status busy sd-meta', dataset: { tone: 'pending' } }, 'Reading limits…'));
 const saveStatus = statusLine();
 section.append(holder, saveStatus);
@@ -111,6 +111,9 @@ function limitEditor(limits, label, onChange) {
                 action),
         };
     });
+    const orphan = el('select', { 'aria-label': 'What to do when the container\'s project folder was deleted' }, actions.map(([key, text]) => new Option(text, key)));
+    orphan.value = limits?.orphan ?? 'log';
+    orphan.addEventListener('change', onChange);
     const samples = el('input', { type: 'number', class: 'mg-narrow', min: 1, max: 600, step: 1, 'aria-label': 'Samples in a row', value: String(limits?.samples ?? defaultSamples) });
     const duration = el('span', { class: 'hint' });
     const problem = el('p', { class: 'mg-status sd-meta', dataset: { tone: 'danger' }, role: 'alert', hidden: true });
@@ -124,12 +127,13 @@ function limitEditor(limits, label, onChange) {
     return {
         node: el('fieldset', { class: 'mg-fieldset' }, el('legend', { class: 'label' }, label),
             rows.map((row) => row.node),
-            el('div', { class: 'rs-samples' }, el('span', { class: 'hint' }, 'Memory and CPU must stay over for'), samples, duration),
+            el('div', { class: 'rs-rule' }, el('span', {}, 'Folder deleted'), orphan),
+            el('div', { class: 'rs-samples' }, el('span', { class: 'hint' }, 'Memory, CPU and a deleted folder must hold for'), samples, duration),
             problem),
         refresh: showDuration,
         /** The limits as typed, valid or not, for the preview. */
         draft() {
-            const next = { samples: Number(samples.value) };
+            const next = { samples: Number(samples.value), orphan: orphan.value };
             for (const row of rows) {
                 next[row.rule.key] = row.on.checked ? { value: Number(row.value.value), action: row.action.value } : null;
             }
@@ -155,14 +159,19 @@ function limitEditor(limits, label, onChange) {
 
 /** Every limit a container is over right now under these limits; sustained ones still need their samples. */
 function overNow(c, limits, now = Date.now()) {
-    return rules.flatMap((rule) => {
+    const over = rules.flatMap((rule) => {
         const limit = limits?.[rule.key];
         const value = rule.read(c, cpus, now);
         if (!limit || value == null || !(value >= limit.value) || (limit.action === 'stop' && c.state !== 'running')) {
             return [];
         }
-        return [{ rule, value, limit }];
+        return [{ rule, value, limit, text: `${rule.rule} ${rule.show(value)} ≥ ${rule.show(limit.value)}` }];
     });
+    const action = limits?.orphan;
+    if (c.orphan && action && action !== 'log' && !(action === 'stop' && c.state !== 'running')) {
+        over.push({ rule: { rule: 'folder deleted' }, limit: { action }, text: 'its folder was deleted' });
+    }
+    return over;
 }
 
 // ---------- Form ----------
@@ -222,7 +231,7 @@ function render(saved) {
                 { label: 'Container', value: (c) => el('span', { title: c.name }, c.title) },
                 { label: 'State', value: (c) => c.state },
                 ...rules.map((rule) => ({ label: rule.label.replace('Max ', ''), value: cell(rule), class: 'sd-num' })),
-                { label: 'Limits', value: (c) => (overrides.has(c.name) ? (rules.some((r) => limitsFor(c.name)[r.key]) ? 'Own' : 'Exempt') : 'Default') },
+                { label: 'Limits', value: (c) => (overrides.has(c.name) ? (rules.some((r) => limitsFor(c.name)[r.key]) || limitsFor(c.name).orphan !== 'log' ? 'Own' : 'Exempt') : 'Default') },
                 {
                     label: 'Now',
                     value: (c) => {
@@ -259,9 +268,11 @@ function render(saved) {
             const removes = hit.some(({ o }) => o.limit.action === 'remove');
             const ok = await confirmAction({
                 title: 'Save limits that act on containers now?',
-                message: 'These containers are over a limit now. Age limits act on the next refresh; memory and CPU act once they stay over for the required samples.',
-                items: hit.map(({ c, o }) => `${c.title}: ${o.rule.rule} ${o.rule.show(o.value)} ≥ ${o.rule.show(o.limit.value)} → ${o.limit.action}`),
-                warning: removes ? 'Remove deletes the container and everything in it that is not on a volume. It cannot be undone.' : '',
+                message: 'These containers are over a limit now. Age limits act on the next refresh; memory, CPU and deleted folders act once they hold for the required samples.',
+                items: hit.map(({ c, o }) => `${c.title}: ${o.text} → ${o.limit.action}`),
+                warning: removes
+                    ? 'Remove deletes the container and everything in it that is not on a volume. When its folder was deleted, it also deletes the named volumes no other container uses. It cannot be undone.'
+                    : '',
                 action: removes ? 'Save and remove' : 'Save and stop',
             });
             if (!ok) {
