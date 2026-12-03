@@ -125,7 +125,7 @@ public sealed partial class Monitor(Settings settings)
     {
         try { return File.GetAttributes(path); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return FileAttributes.Directory; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return FileAttributes.Directory; }
     }
 
     /// <summary>wslc reports CPU per core (400 % is four cores); Watcher keeps cores busy and divides at display time.</summary>
