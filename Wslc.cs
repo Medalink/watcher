@@ -56,15 +56,16 @@ public static partial class Wslc
     private const string MetadataKey = "com.microsoft.wsl.container.metadata=";
 
     /// <summary>
-    /// The host folder of the container's directory bind mount, from wslc's metadata label. That label's value is one
-    /// JSON document full of commas, so <see cref="Label"/> cannot read it; whatever follows the document is ignored.
+    /// The host folders of the container's directory bind mounts, in mount order, from wslc's metadata label. That
+    /// label's value is one JSON document full of commas, so <see cref="Label"/> cannot read it; whatever follows the
+    /// document is ignored.
     /// </summary>
-    public static string? BindFolder(string labels)
+    public static IReadOnlyList<string> BindFolders(string labels)
     {
         var start = labels.IndexOf(MetadataKey, StringComparison.Ordinal);
         if (start < 0 || (start > 0 && labels[start - 1] != ','))
         {
-            return null;
+            return [];
         }
         try
         {
@@ -72,21 +73,19 @@ public static partial class Wslc
             using var document = JsonDocument.ParseValue(ref reader);
             if (!document.RootElement.TryGetProperty("V1", out var v1) || !v1.TryGetProperty("Volumes", out var volumes) || volumes.ValueKind != JsonValueKind.Array)
             {
-                return null;
+                return [];
             }
-            foreach (var volume in volumes.EnumerateArray())
-            {
-                if (volume.ValueKind == JsonValueKind.Object && volume.Text("SourceFilename").Length == 0 && volume.Text("HostPath") is { Length: > 0 } host)
-                {
-                    return host;
-                }
-            }
+
+            return volumes.EnumerateArray()
+                .Where(volume => volume.ValueKind == JsonValueKind.Object && volume.Text("SourceFilename").Length == 0)
+                .Select(volume => volume.Text("HostPath"))
+                .Where(host => host.Length > 0)
+                .ToList();
         }
         catch (JsonException)
         {
+            return [];
         }
-
-        return null;
     }
 
     /// <summary>"2026-10-16 12:00:43 -0500 CDT" to unix ms; the zone abbreviation adds nothing the offset doesn't say.</summary>

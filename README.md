@@ -73,9 +73,9 @@ The Resources page sets limits that Watcher enforces on every container.
 | Max memory | GiB in use | 15 samples in a row over the limit (about 30 seconds; configurable) |
 | Max CPU | % of WSL's processors | the same number of samples |
 | Max age | hours since the container was created | the next refresh |
-| Folder deleted | the container's project folder no longer exists | the same number of samples |
+| Folder deleted | the container's project folder no longer exists | the same number of samples, and never fewer than 15 |
 
-A container's project folder is its `watcher.path` label, else the host folder of its directory bind mount, which Watcher reads from the container's `com.microsoft.wsl.container.metadata` label. Containers with neither, such as a database with only volumes, have no folder and are never orphaned. A folder counts as deleted when it is missing and its nearest existing parent is not a drive root. A missing or unmounted drive never counts, so a folder on an unplugged disk is not deleted.
+A container's project folder is its `watcher.path` label, else the host folders of its directory bind mounts, which Watcher reads from the container's `com.microsoft.wsl.container.metadata` label. Containers with neither, such as a database with only volumes, have no folder and are never orphaned. A container with several bind mounts is orphaned only when all of them are deleted. A folder counts as deleted when Windows reports it missing and its nearest existing parent is an ordinary folder below a drive root. A folder Watcher cannot read, a missing or unmounted drive, and a link or junction whose target is gone never count. Watcher checks the folder again just before it removes anything.
 
 Each limit has its own action:
 

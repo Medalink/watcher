@@ -73,18 +73,19 @@ public sealed partial class Monitor(Settings settings)
     }
 
     /// <summary>
-    /// A container's folder is its path label, else the host folder of its directory bind mount. A missing folder
-    /// whose nearest existing ancestor is not a drive root was deleted on purpose, so the container is orphaned.
+    /// A container's folder is its path label, else the host folder of its first directory bind mount. The container
+    /// is orphaned only when every one of those folders was deleted on purpose (see <see cref="Deleted"/>).
     /// </summary>
     public static ContainerInfo Describe(string name, JsonElement row, Settings settings)
     {
         var labels = row.Text("Labels");
         string? First(IEnumerable<string> keys) => keys.Select(key => Wslc.Label(labels, key)).FirstOrDefault(value => value is not null);
         var labelled = First(settings.PathLabels);
-        var path = labelled ?? Wslc.BindFolder(labels);
+        IReadOnlyList<string> folders = labelled is not null ? [labelled] : Wslc.BindFolders(labels);
+        var path = folders.FirstOrDefault();
         var folder = path?.TrimEnd('/', '\\');
         var exists = path is not null && Directory.Exists(path);
-        var orphan = folder is not null && Path.IsPathFullyQualified(folder) && !exists && HasLiveAncestor(folder);
+        var orphan = folders.Count > 0 && folders.All(Deleted);
 
         return new ContainerInfo(
             Name: name,
@@ -100,18 +101,31 @@ public sealed partial class Monitor(Settings settings)
             Created: Wslc.Created(row.Text("CreatedAt")));
     }
 
-    /// <summary>True when some ancestor of the folder exists and has a parent itself; an unmounted drive has none, and a bare drive root does not count.</summary>
-    public static bool HasLiveAncestor(string folder)
+    /// <summary>
+    /// True only when Windows says the folder is not there and its nearest present ancestor is an ordinary folder below
+    /// a drive root. A folder Watcher cannot read is present; an unmounted drive, or a link or junction whose target
+    /// is gone, has no ordinary ancestor, so nothing under it is ever judged deleted.
+    /// </summary>
+    public static bool Deleted(string path)
     {
+        var folder = path.TrimEnd('/', '\\');
+        if (!Path.IsPathFullyQualified(folder) || Attributes(folder) is not null) return false;
         for (var parent = Path.GetDirectoryName(folder); parent is not null; parent = Path.GetDirectoryName(parent))
         {
-            if (Directory.Exists(parent))
-            {
-                return Path.GetDirectoryName(parent) is not null;
-            }
+            if (Attributes(parent) is not { } found) continue;
+
+            return !found.HasFlag(FileAttributes.ReparsePoint) && Path.GetDirectoryName(parent) is not null;
         }
 
         return false;
+    }
+
+    /// <summary>The entry's attributes, null only when Windows reports it missing; any other failure reads as present.</summary>
+    private static FileAttributes? Attributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return FileAttributes.Directory; }
     }
 
     /// <summary>wslc reports CPU per core (400 % is four cores); Watcher keeps cores busy and divides at display time.</summary>

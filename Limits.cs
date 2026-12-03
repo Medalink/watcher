@@ -41,9 +41,13 @@ public sealed record ResourceLimits(Limit? MemoryGiB = null, Limit? CpuPercent =
 /// the value to compare, or null when it cannot be measured.
 /// </summary>
 public sealed record LimitRule(string Key, string Name, string Unit, double Max, bool Sustained,
-    Func<ResourceLimits, Limit?> Of, Func<ContainerView, int, long, double?> Read, Func<ContainerInfo, string>? Reason = null)
+    Func<ResourceLimits, Limit?> Of, Func<ContainerView, int, long, double?> Read, Func<ContainerInfo, string>? Reason = null,
+    int MinSamples = 1)
 {
     public const string OrphanKey = "orphan";
+
+    /// <summary>A folder must stay deleted this many polls whatever Samples says, so a tool that swaps a folder by rename never costs a container.</summary>
+    public const int OrphanMinSamples = 15;
 
     public static readonly LimitRule[] All =
     [
@@ -54,7 +58,7 @@ public sealed record LimitRule(string Key, string Name, string Unit, double Max,
         new("age", "age", "hours", 24 * 365, Sustained: false, l => l.AgeHours,
             (c, _, now) => c.Info.Created is { } created ? (now - created) / 3_600_000d : null),
         new(OrphanKey, "folder", "", 1, Sustained: true, l => l.Orphan == LimitAction.Log ? null : new Limit(1, l.Orphan),
-            (c, _, _) => c.Info.Orphan ? 1 : null, info => $"{info.Title} orphaned: folder {info.Path} was deleted"),
+            (c, _, _) => c.Info.Orphan ? 1 : null, info => $"{info.Title} orphaned: folder {info.Path} was deleted", OrphanMinSamples),
     ];
 }
 
@@ -123,7 +127,7 @@ public sealed class LimitEnforcer
                 seen.Add(key);
                 var streak = _streaks.GetValueOrDefault(key) + 1;
                 _streaks[key] = streak;
-                var required = rule.Sustained ? limits.Samples : 1;
+                var required = rule.Sustained ? Math.Max(limits.Samples, rule.MinSamples) : 1;
                 if (streak == required) breaches.Add(new Breach(container.Info, rule, value, limit, required));
             }
         }

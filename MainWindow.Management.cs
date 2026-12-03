@@ -203,7 +203,9 @@ public partial class MainWindow
         catch (OperationCanceledException) { return; }
         try
         {
-            var title = _latest?.Containers.FirstOrDefault(c => c.Info.Name == request.Name)?.Info.Title ?? request.Name;
+            var current = _latest?.Containers.FirstOrDefault(c => c.Info.Name == request.Name)?.Info;
+            if (current is not { Orphan: true } || current.Path is not { } folder || !Monitor.Deleted(folder)) return;
+            var title = current.Title;
             IReadOnlyList<string> mounted = [];
             try { mounted = await OrphanVolumes.MountedByAsync(Wslc.Client, request.Name, _closing.Token); }
             catch (Exception e) when (e is not OperationCanceledException)
