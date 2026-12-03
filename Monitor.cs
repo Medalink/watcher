@@ -80,14 +80,15 @@ public sealed partial class Monitor(Settings settings)
     {
         var labels = row.Text("Labels");
         string? First(IEnumerable<string> keys) => keys.Select(key => Wslc.Label(labels, key)).FirstOrDefault(value => value is not null);
-        var path = First(settings.PathLabels) ?? Wslc.BindFolder(labels);
+        var labelled = First(settings.PathLabels);
+        var path = labelled ?? Wslc.BindFolder(labels);
         var folder = path?.TrimEnd('/', '\\');
         var exists = path is not null && Directory.Exists(path);
         var orphan = folder is not null && Path.IsPathFullyQualified(folder) && !exists && HasLiveAncestor(folder);
 
         return new ContainerInfo(
             Name: name,
-            Title: Path.GetFileName(folder) is { Length: > 0 } leaf ? leaf : name,
+            Title: labelled is not null && Path.GetFileName(folder) is { Length: > 0 } leaf ? leaf : name,
             Path: path,
             Group: First(settings.GroupLabels),
             Branch: exists ? Wslc.Branch(path!) : null,
