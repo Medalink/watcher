@@ -72,15 +72,18 @@ public sealed partial class Monitor(Settings settings)
         return new Snapshot(at, _tracked.Values.Select(t => t.View).OrderBy(v => v.Info.Title, StringComparer.OrdinalIgnoreCase).ToList());
     }
 
-    /// <summary>A missing folder whose parent still exists was deleted on purpose, so its container is orphaned.</summary>
+    /// <summary>
+    /// A container's folder is its path label, else the host folder of its directory bind mount. A missing folder
+    /// whose nearest existing ancestor is not a drive root was deleted on purpose, so the container is orphaned.
+    /// </summary>
     public static ContainerInfo Describe(string name, JsonElement row, Settings settings)
     {
         var labels = row.Text("Labels");
         string? First(IEnumerable<string> keys) => keys.Select(key => Wslc.Label(labels, key)).FirstOrDefault(value => value is not null);
-        var path = First(settings.PathLabels);
+        var path = First(settings.PathLabels) ?? Wslc.BindFolder(labels);
         var folder = path?.TrimEnd('/', '\\');
         var exists = path is not null && Directory.Exists(path);
-        var orphan = folder is not null && Path.IsPathFullyQualified(folder) && !exists && Directory.Exists(Path.GetDirectoryName(folder));
+        var orphan = folder is not null && Path.IsPathFullyQualified(folder) && !exists && HasLiveAncestor(folder);
 
         return new ContainerInfo(
             Name: name,
@@ -94,6 +97,20 @@ public sealed partial class Monitor(Settings settings)
             Port: HostAddress().Replace(PortTarget().Replace(row.Text("Ports"), ""), ""),
             Uptime: row.Text("Status").Replace("Up ", "").Replace("About an ", "1 ").Replace("About a ", "1 ").Replace("Less than a second", "just now"),
             Created: Wslc.Created(row.Text("CreatedAt")));
+    }
+
+    /// <summary>True when some ancestor of the folder exists and has a parent itself; an unmounted drive has none, and a bare drive root does not count.</summary>
+    public static bool HasLiveAncestor(string folder)
+    {
+        for (var parent = Path.GetDirectoryName(folder); parent is not null; parent = Path.GetDirectoryName(parent))
+        {
+            if (Directory.Exists(parent))
+            {
+                return Path.GetDirectoryName(parent) is not null;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>wslc reports CPU per core (400 % is four cores); Watcher keeps cores busy and divides at display time.</summary>

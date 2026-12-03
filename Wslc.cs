@@ -53,6 +53,42 @@ public static partial class Wslc
     public static string? Label(string labels, string key) =>
         Regex.Match(labels, $"(?:^|,){Regex.Escape(key)}=([^,]+)") is { Success: true } match ? match.Groups[1].Value : null;
 
+    private const string MetadataKey = "com.microsoft.wsl.container.metadata=";
+
+    /// <summary>
+    /// The host folder of the container's directory bind mount, from wslc's metadata label. That label's value is one
+    /// JSON document full of commas, so <see cref="Label"/> cannot read it; whatever follows the document is ignored.
+    /// </summary>
+    public static string? BindFolder(string labels)
+    {
+        var start = labels.IndexOf(MetadataKey, StringComparison.Ordinal);
+        if (start < 0 || (start > 0 && labels[start - 1] != ','))
+        {
+            return null;
+        }
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(labels[(start + MetadataKey.Length)..]));
+            using var document = JsonDocument.ParseValue(ref reader);
+            if (!document.RootElement.TryGetProperty("V1", out var v1) || !v1.TryGetProperty("Volumes", out var volumes) || volumes.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+            foreach (var volume in volumes.EnumerateArray())
+            {
+                if (volume.ValueKind == JsonValueKind.Object && volume.Text("SourceFilename").Length == 0 && volume.Text("HostPath") is { Length: > 0 } host)
+                {
+                    return host;
+                }
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
     /// <summary>"2026-10-16 12:00:43 -0500 CDT" to unix ms; the zone abbreviation adds nothing the offset doesn't say.</summary>
     public static long? Created(string text) =>
         CreatedPattern().Match(text) is { Success: true } match

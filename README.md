@@ -21,7 +21,7 @@ Watcher is a free, open-source dashboard for **WSLC**, the container runtime bui
 - **Containers.** Live CPU and memory sparklines, port, uptime and state for every container, grouped by project label or folder. Start, stop, restart, remove, follow logs and open the project folder. Removed containers stay listed with their lifetime, peak memory and average CPU.
 - **Stats.** CPU and memory history for the last hour, 24 hours, 7 days or 30 days, with peaks and a per-container table of averages, p95, max, network and disk totals, uptime and restarts.
 - **Activity.** A searchable log of containers appearing and disappearing, state and port changes, CPU and memory alerts, limit breaches, and every action you took.
-- **Resources.** Limits on memory (GiB), CPU (% of WSL) and age (hours). Each limit can log, stop or remove. A container can have its own limits or be exempt. See [Resource limits](#resource-limits).
+- **Resources.** Limits on memory (GiB), CPU (% of WSL) and age (hours), plus an action for containers whose project folder was deleted. Each can log, stop or remove. A container can have its own limits or be exempt. See [Resource limits](#resource-limits).
 - **Manage.** Act on many containers or a whole project at once, with a result for each container. Browse images, networks and volumes, remove unused ones, export an image and back up a volume.
 - **Logs.** Timestamped logs from several containers in one view. Search, filter by time, follow, pause and export.
 - **Inspect and troubleshoot.** Full configuration, masked environment variables, health, exit code, resource budgets, mounts, networks and port mappings. Open Windows Terminal inside a container, browse its files and copy files in and out. TCP and HTTP checks tell a running process apart from a reachable service.
@@ -73,14 +73,17 @@ The Resources page sets limits that Watcher enforces on every container.
 | Max memory | GiB in use | 15 samples in a row over the limit (about 30 seconds; configurable) |
 | Max CPU | % of WSL's processors | the same number of samples |
 | Max age | hours since the container was created | the next refresh |
+| Folder deleted | the container's project folder no longer exists | the same number of samples |
+
+A container's project folder is its `watcher.path` label, else the host folder of its directory bind mount, which Watcher reads from the container's `com.microsoft.wsl.container.metadata` label. Containers with neither, such as a database with only volumes, have no folder and are never orphaned. A folder counts as deleted when it is missing and its nearest existing parent is not a drive root. A missing or unmounted drive never counts, so a folder on an unplugged disk is not deleted.
 
 Each limit has its own action:
 
 - **Log only** records the breach in Activity and shows a Windows notification if notifications are on.
 - **Stop** stops the container, and you can start it again. `wslc` has no pause command, so Stop is the reversible option.
-- **Remove** deletes the container and everything in it that is not on a volume.
+- **Remove** deletes the container and everything in it that is not on a volume. For a deleted folder, it also removes each named volume that no remaining container mounts, and logs each removal in Activity. Bind mounts and volumes another container still uses stay.
 
-Every limit starts off. A container can have its own limits, and turning all of them off exempts it. Before you save, the page shows which containers are over each limit right now, and asks for confirmation when saving would stop or remove one. A breach fires once, then re-arms when the value drops back under the limit. With Stop, an over-age container is therefore stopped again each time it starts.
+Every limit starts off, and the deleted-folder action starts on Log only. A container can have its own limits, and turning all of them off exempts it. Before you save, the page shows which containers are over each limit right now, and asks for confirmation when saving would stop or remove one. A breach fires once, then re-arms when the value drops back under the limit. With Stop, an over-age container is therefore stopped again each time it starts.
 
 ## How Watcher measures
 

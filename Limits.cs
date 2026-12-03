@@ -18,9 +18,10 @@ public sealed record Limit(double Value, LimitAction Action = LimitAction.Log);
 
 /// <summary>
 /// The ceilings Watcher enforces on one container. Memory is GiB used, CPU is % of WSL and age is hours since creation.
-/// CPU and memory must stay over for <paramref name="Samples"/> polls in a row; age acts on the first poll.
+/// CPU, memory and a deleted folder must hold for <paramref name="Samples"/> polls in a row; age acts on the first poll.
+/// <paramref name="Orphan"/> is what to do with a container whose project folder was deleted; Log only leaves the orphaned event.
 /// </summary>
-public sealed record ResourceLimits(Limit? MemoryGiB = null, Limit? CpuPercent = null, Limit? AgeHours = null, int Samples = 15)
+public sealed record ResourceLimits(Limit? MemoryGiB = null, Limit? CpuPercent = null, Limit? AgeHours = null, int Samples = 15, LimitAction Orphan = LimitAction.Log)
 {
     public static void Validate(ResourceLimits limits)
     {
@@ -40,8 +41,10 @@ public sealed record ResourceLimits(Limit? MemoryGiB = null, Limit? CpuPercent =
 /// the value to compare, or null when it cannot be measured.
 /// </summary>
 public sealed record LimitRule(string Key, string Name, string Unit, double Max, bool Sustained,
-    Func<ResourceLimits, Limit?> Of, Func<ContainerView, int, long, double?> Read)
+    Func<ResourceLimits, Limit?> Of, Func<ContainerView, int, long, double?> Read, Func<ContainerInfo, string>? Reason = null)
 {
+    public const string OrphanKey = "orphan";
+
     public static readonly LimitRule[] All =
     [
         new("memory", "memory", "GiB", 1024, Sustained: true, l => l.MemoryGiB,
@@ -50,6 +53,8 @@ public sealed record LimitRule(string Key, string Name, string Unit, double Max,
             (c, cpus, _) => c.Metrics is { } m && cpus > 0 ? m.Cpu / cpus * 100 : null),
         new("age", "age", "hours", 24 * 365, Sustained: false, l => l.AgeHours,
             (c, _, now) => c.Info.Created is { } created ? (now - created) / 3_600_000d : null),
+        new(OrphanKey, "folder", "", 1, Sustained: true, l => l.Orphan == LimitAction.Log ? null : new Limit(1, l.Orphan),
+            (c, _, _) => c.Info.Orphan ? 1 : null, info => $"{info.Title} orphaned: folder {info.Path} was deleted"),
     ];
 }
 
@@ -58,19 +63,27 @@ public sealed record Breach(ContainerInfo Info, LimitRule Rule, double Value, Li
 {
     public string Operation => Limit.Action switch { LimitAction.Stop => "stop", LimitAction.Remove => "remove", _ => "" };
 
+    public bool IsOrphan => Rule.Key == LimitRule.OrphanKey;
+
     public ActivityEvent ToEvent(long at)
     {
+        if (Rule.Reason is { } reason)
+        {
+            return new ActivityEvent(at, ActivityKind.Limit, Info.Name, $"{reason(Info)}, held for {Samples} samples{Then()}",
+                new() { ["rule"] = Rule.Key, ["path"] = Info.Path, ["action"] = Operation.Length > 0 ? Operation : "log", ["samples"] = Samples });
+        }
         var over = $"{Number(Value)} {Rule.Unit} ≥ {Number(Limit.Value)} {Rule.Unit}";
         var held = Rule.Sustained ? $" for {Samples} samples" : "";
-        var then = Limit.Action switch { LimitAction.Stop => "; stopping it", LimitAction.Remove => "; removing it", _ => "" };
 
-        return new ActivityEvent(at, ActivityKind.Limit, Info.Name, $"{Info.Title} over its {Rule.Name} limit: {over}{held}{then}",
+        return new ActivityEvent(at, ActivityKind.Limit, Info.Name, $"{Info.Title} over its {Rule.Name} limit: {over}{held}{Then()}",
             new()
             {
                 ["rule"] = Rule.Key, ["value"] = Math.Round(Value, 2), ["limit"] = Limit.Value,
                 ["action"] = Operation.Length > 0 ? Operation : "log", ["samples"] = Samples,
             });
     }
+
+    private string Then() => Limit.Action switch { LimitAction.Stop => "; stopping it", LimitAction.Remove => "; removing it", _ => "" };
 
     private static string Number(double value) => value.ToString(value >= 10 ? "0" : value >= 1 ? "0.#" : "0.###", CultureInfo.InvariantCulture);
 }
